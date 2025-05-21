@@ -298,6 +298,20 @@ export function showMusicContextMenu(
                     );
                 }
             },
+        },
+        {
+            title: i18n.t("music_list_context_menu.copy_song_name"),
+            icon: "folder-open",
+            onClick() {
+                if (isArray) {
+                    navigator.clipboard.writeText(
+                        musicItems.map(item => item.title).join("\n")
+                    );
+                } else {
+                    navigator.clipboard.writeText(musicItems.title);
+                }
+                toast.success(i18n.t("music_list_context_menu.copy_success"));
+            },
         }
     );
 
