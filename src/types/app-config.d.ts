@@ -7,6 +7,10 @@ interface _IAppConfig {
     "normal.musicListColumnsShown": Array<"duration" | "platform">;
     "normal.language": string;
 
+    /** WebDAV 配置 */
+    "webdav.enabled": boolean;
+    "webdav.url": string;
+
     /** 歌单内搜索区分大小写 */
     "playMusic.caseSensitiveInSearch": boolean;
     /** 默认播放音质 */

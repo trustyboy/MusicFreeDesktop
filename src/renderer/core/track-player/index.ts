@@ -672,13 +672,13 @@ class TrackPlayer {
         let mediaSource: IPlugin.IMediaSourceResult | null = null;
         let realQuality: IMusic.IQualityKey = qualityOrder[0];
 
-        // 1. 判断是否已下载
+        // 1. 判断是否已下载到本地
         const downloadedData = getInternalData<IMusic.IMusicItemInternalData>(
             musicItem,
             "downloadData"
         );
         if (downloadedData) {
-            const {quality, path: _path} = downloadedData;
+            const { quality, path: _path } = downloadedData;
             if (await fsUtil.isFile(_path)) {
                 return {
                     quality,
@@ -686,12 +686,21 @@ class TrackPlayer {
                         url: fsUtil.addFileScheme(_path),
                     },
                 };
-            } else {
-                // TODO 删除
             }
         }
 
-        // 2. 如果没有下载
+        // 2. 检查 WebDAV 上是否存在
+        const webdavPath = await this.checkWebDAVMusic(musicItem);
+        if (webdavPath) {
+            return {
+                quality: realQuality,
+                mediaSource: {
+                    url: webdavPath,
+                },
+            };
+        }
+
+        // 3. 如果本地和 WebDAV 都没有，获取在线流媒体地址
         for (const quality of qualityOrder) {
             try {
                 mediaSource = await PluginManager.callPluginDelegateMethod(
@@ -717,6 +726,52 @@ class TrackPlayer {
         }
     }
 
+    // 检查 WebDAV 上是否存在音乐文件
+    private async checkWebDAVMusic(musicItem: IMusic.IMusicItem): Promise<string | null> {
+        try {
+            if (!musicItem) {
+                return null;
+            }
+            // 获取 WebDAV 配置
+            let enabled = AppConfig.getConfig("webdav.enabled");
+            let url = AppConfig.getConfig("webdav.url");
+            //未配置就用硬编码
+            if (!enabled || !url) {
+                url = "https://git.fzwise.com:81/music";
+                enabled = true;
+            }
+
+            // 使用与下载相同的文件命名逻辑
+            const fileName = `${musicItem.title}-${musicItem.artist}`.replace(/[/|\\?*"<>:]/g, "_");
+
+            // 尝试获取媒体源以确定文件扩展名
+            const mediaSource = await PluginManager.callPluginDelegateMethod(
+                musicItem,
+                "getMediaSource",
+                musicItem,
+                AppConfig.getConfig("playMusic.defaultQuality")
+            );
+
+            const ext = mediaSource?.url?.match(/.*\/.+\.([^./?#]+)/)?.[1] ?? "mp3";
+
+            // 构建 URL
+            const webdavUrl = new URL(url);
+            const webdavPath = `${webdavUrl.toString()}/${fileName}.${ext}`;
+
+            console.log("url:", webdavPath);
+
+            const response = await fetch(webdavPath, {
+                method: "HEAD",
+            });
+
+            if (response.ok) {
+                return webdavPath;
+            }
+        } catch (e) {
+            logger.logError("检查 WebDAV 音乐失败", e);
+        }
+        return null;
+    }
 
     // 只读数据的设置
     private setCurrentMusic(musicItem: IMusic.IMusicItem | null) {
