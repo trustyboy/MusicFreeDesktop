@@ -233,7 +233,7 @@ class TrackPlayer {
             getUserPreference("speed"),
             getUserPreference("currentQuality") || AppConfig.getConfig("playMusic.defaultQuality")
         ];
-        const playList = (await getUserPreferenceIDB("playList")) ?? [];
+        const playList = ((await getUserPreferenceIDB("playList")) ?? []).filter(it => !!it);
         addSortProperty(playList);
         const deviceId = AppConfig.getConfig("playMusic.audioOutputDevice")?.deviceId;
 
@@ -374,6 +374,9 @@ class TrackPlayer {
     }
 
     public async playMusic(musicItem: IMusic.IMusicItem, options: IPlayOptions = {}) {
+        if (!musicItem) {
+            return;
+        }
         const queueIndex = this.findMusicIndex(musicItem);
         if (queueIndex === -1) {
             // TODO: 用add代替
@@ -752,7 +755,7 @@ class TrackPlayer {
                 AppConfig.getConfig("playMusic.defaultQuality")
             );
 
-            const ext = mediaSource?.url?.match(/.*\/.+\.([^./?#]+)/)?.[1] ?? "mp3";
+            const ext = mediaSource?.url?.match(/.*\/\.+(\.[^./?#]+)/)?.[1] ?? "mp3";
 
             // 构建 URL
             const webdavUrl = new URL(url);

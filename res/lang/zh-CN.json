@@ -126,8 +126,8 @@
     "reveal_local_music_in_file_explorer_fail": "打开失败: ",
     "delete_local_downloaded_songs_success": "已删除 {{musicNums}} 首本地歌曲",
     "delete_local_downloaded_song_success": "已删除本地歌曲 [{{songName}}]",
-    "copy_success": "复制成功",
-    "copy_song_name": "复制歌曲名称"
+    "copy_song_name": "复制歌曲名称",
+    "copy_success": "复制成功"
   },
   "search_result_page": {
     "search_result_title": "的搜索结果"
@@ -245,6 +245,7 @@
     },
     "normal": {
       "check_update": "应用启动时检测软件版本更新",
+      "auto_load_more": "(歌单页) 滑动到页面底部时自动加载更多",
       "close_behavior": "单击退出按钮时",
       "exit_app": "退出应用",
       "minimize": "最小化到托盘",
