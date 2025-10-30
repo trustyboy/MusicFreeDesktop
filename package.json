@@ -36,6 +36,7 @@
     "@electron-forge/maker-squirrel": "6.4.1",
     "@electron-forge/maker-zip": "6.4.1",
     "@electron-forge/plugin-webpack": "6.4.1",
+    "@electron-forge/shared-types": "^7.10.2",
     "@eslint/js": "^9.15.0",
     "@larksuiteoapi/node-sdk": "^1.50.1",
     "@stylistic/eslint-plugin": "^5.0.0",

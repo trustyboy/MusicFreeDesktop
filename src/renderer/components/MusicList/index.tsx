@@ -490,7 +490,7 @@ function _MusicList(props: IMusicListProps) {
                 </thead>
                 <tbody
                     style={{
-                        transform: `translateY(${virtualController.startTop}px)`;
+                        transform: `translateY(${virtualController.startTop}px)`,
                     }}
                 >
                 {virtualController.virtualItems.map((virtualItem, index) => {
