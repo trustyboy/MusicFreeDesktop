@@ -157,7 +157,7 @@ async function downloadMusicImpl(
 
     try {
         if (mediaSource?.url) {
-            const ext = mediaSource.url.match(/.*\/.+\.([^./?#]+)/)?.[1] ?? "mp3";
+            const ext = mediaSource.url.split('?')[0].match(/\.([^./?#]+)$/)?.[1] ?? "mp3";
             const downloadBasePath =
         AppConfig.getConfig("download.path") ??
         getGlobalContext().appPath.downloads;

@@ -755,7 +755,7 @@ class TrackPlayer {
                 AppConfig.getConfig("playMusic.defaultQuality")
             );
 
-            const ext = mediaSource?.url?.match(/.*\/\.+(\.[^./?#]+)/)?.[1] ?? "mp3";
+            const ext = mediaSource?.url?.split('?')[0].match(/\.([^./?#]+)$/)?.[1] ?? "mp3";
 
             // 构建 URL
             const webdavUrl = new URL(url);
