@@ -3,7 +3,7 @@
  *
  * 职责：
  * - 检测旧版 Dexie 创建的 IndexedDB 数据库是否存在
- * - 读取歌单、歌曲、星标歌单、播放队列、最近播放
+ * - 读取歌单、歌曲、下载记录、星标歌单、播放队列、最近播放
  * - 通过临时文件 + backup.restoreFromFile 导入歌单数据
  * - 通过已有 IPC 导入星标歌单、播放队列
  * - 通过 asyncKV 写入最近播放
@@ -51,98 +51,14 @@ export interface MigrationResult {
     error?: string;
 }
 
-// ─── 检测旧数据 ───
-
-/**
- * 尝试打开旧版 musicSheetDB，判断是否存在可迁移的歌单数据。
- * 若 DB 不存在（onupgradeneeded 触发时 oldVersion === 0），立即 abort 并返回 null。
- */
-export function detectLegacyData(): Promise<LegacyDetectResult | null> {
-    return new Promise((resolve, reject) => {
-        let aborted = false;
-
-        // 不指定版本号，以当前版本打开（Dexie 生成的 IDB 版本号不可预测）
-        const req = indexedDB.open(LEGACY_MUSIC_SHEET_DB);
-
-        req.onupgradeneeded = (event) => {
-            // oldVersion === 0 表示数据库之前不存在，Dexie 从未创建过
-            if ((event as IDBVersionChangeEvent).oldVersion === 0) {
-                aborted = true;
-                req.transaction?.abort();
-            }
-        };
-
-        req.onsuccess = () => {
-            if (aborted) {
-                // abort 后仍可能触发 onsuccess，清理空库
-                try {
-                    req.result.close();
-                    indexedDB.deleteDatabase(LEGACY_MUSIC_SHEET_DB);
-                } catch {
-                    // 忽略
-                }
-                resolve(null);
-                return;
-            }
-
-            const db = req.result;
-
-            // 检查 store 是否存在
-            if (
-                !db.objectStoreNames.contains(STORE_SHEETS) ||
-                !db.objectStoreNames.contains(STORE_MUSIC)
-            ) {
-                db.close();
-                resolve(null);
-                return;
-            }
-
-            const tx = db.transaction([STORE_SHEETS, STORE_MUSIC], 'readonly');
-            const sheetsStore = tx.objectStore(STORE_SHEETS);
-            const musicStoreObj = tx.objectStore(STORE_MUSIC);
-
-            const countSheets = sheetsStore.count();
-            const countSongs = musicStoreObj.count();
-
-            tx.oncomplete = () => {
-                const sheetCount = countSheets.result ?? 0;
-                const songCount = countSongs.result ?? 0;
-                db.close();
-
-                if (sheetCount === 0) {
-                    resolve(null);
-                    return;
-                }
-
-                resolve({ sheetCount, songCount });
-            };
-
-            tx.onerror = () => {
-                db.close();
-                reject(tx.error);
-            };
-        };
-
-        // 数据库不存在时主动 abort 了升级事务，打开请求以 onerror 结束：没有旧数据。
-        // 其他打开失败（被占用等）抛出，不标记迁移完成，下次启动再检测
-        req.onerror = () => {
-            if (aborted) resolve(null);
-            else reject(req.error);
-        };
-
-        req.onblocked = () => {
-            reject(new Error('Legacy database is blocked'));
-        };
-    });
+/** 检测可导入的歌单及歌曲；仅有有效的下载记录时也提示。 */
+export async function detectLegacyData(): Promise<LegacyDetectResult | null> {
+    const data = await readLegacyData();
+    if (!data || (!data.backupSheets.length && !data.downloads.length)) return null;
+    return { sheetCount: data.backupSheets.length, songCount: data.songCount };
 }
 
 // ─── 读取旧版数据 ───
-
-/** 打开指定 IndexedDB 数据库（只读）；不存在、打不开或被占用时返回 null */
-async function openLegacyDB(name: string): Promise<IDBDatabase | null> {
-    const opened = await openLegacyDBWithStatus(name);
-    return 'db' in opened ? opened.db : null;
-}
 
 /** 打开指定 IndexedDB 数据库，区分「不存在」和「暂时打不开」 */
 function openLegacyDBWithStatus(
@@ -259,122 +175,150 @@ function sanitizeMusicItem(raw: any): IMusic.IMusicItem | null {
     return item as IMusic.IMusicItem;
 }
 
-function getLegacyDownloadData(item: IMusic.IMusicItem): IMediaMeta['downloadData'] | null {
-    const downloadData = (item as any).$?.downloadData;
-    if (!downloadData?.path || !downloadData?.quality) {
-        return null;
+/** 只接受旧版支持的音质和非空路径，不访问路径指向的文件。 */
+function getLegacyDownloadData(
+    item: IMusic.IMusicItem,
+): IMusic.IMusicItemInternalData['downloadData'] {
+    const { path, quality } = (item as any).$?.downloadData ?? {};
+    if (typeof path !== 'string' || !path.trim()) return;
+    if (quality !== 'low' && quality !== 'standard' && quality !== 'high' && quality !== 'super') {
+        return;
     }
-    return {
-        path: downloadData.path,
-        quality: downloadData.quality,
-    };
+    return { path, quality };
+}
+
+type LegacyMusicKey = [platform: string, id: string | number];
+
+/** 保留 Dexie 复合键的原始类型；无效引用不能传给 IndexedDB。 */
+function readMusicKeys(list: unknown): LegacyMusicKey[] {
+    if (!Array.isArray(list)) return [];
+    const keys: LegacyMusicKey[] = [];
+    for (const ref of list) {
+        const { platform, id } = ref ?? {};
+        if (typeof platform !== 'string' || !platform.trim()) continue;
+        if (
+            (typeof id === 'string' && id.trim()) ||
+            (typeof id === 'number' && Number.isFinite(id))
+        ) {
+            keys.push([platform, id]);
+        }
+    }
+    return keys;
+}
+
+/** 在写入前读完旧数据，避免把偏好库的临时读取失败误判为没有下载记录。 */
+async function readLegacyData(includePreferences = false) {
+    const music = await openLegacyDBWithStatus(LEGACY_MUSIC_SHEET_DB);
+    if ('absent' in music) return null;
+    if ('error' in music) throw music.error;
+
+    let prefDB: IDBDatabase | undefined;
+    try {
+        const pref = await openLegacyDBWithStatus(LEGACY_USER_PREF_DB);
+        if ('error' in pref) throw pref.error;
+        if ('db' in pref) prefDB = pref.db;
+        const [sheets, downloadedList] = await Promise.all([
+            readAllFromStore<any>(music.db, STORE_SHEETS),
+            prefDB ? readPrefValue<unknown>(prefDB, 'downloadedList') : null,
+        ]);
+        const downloadKeys = readMusicKeys(downloadedList);
+        const sheetKeys = sheets.map((sheet) => readMusicKeys(sheet.musicList));
+        const uniqueKeys = new Map<string, LegacyMusicKey>();
+        for (const keys of [downloadKeys, ...sheetKeys]) {
+            for (const key of keys) uniqueKeys.set(JSON.stringify(key), key);
+        }
+        const musicKeys = [...uniqueKeys.values()];
+        const rawItems = await bulkGetFromStore<any>(music.db, STORE_MUSIC, musicKeys);
+        const musicPool = new Map<string, IMusic.IMusicItem>();
+        for (let i = 0; i < rawItems.length; i++) {
+            const item = sanitizeMusicItem(rawItems[i]);
+            if (item) musicPool.set(JSON.stringify(musicKeys[i]), item);
+        }
+
+        const sheetSongs = new Set<string>();
+        const backupSheets: IBackupPlaylist[] = sheets.map((sheet, i) => {
+            const songs = new Map<string, IMusic.IMusicItem>();
+            for (const key of sheetKeys[i]) {
+                const item = musicPool.get(JSON.stringify(key));
+                if (!item) continue;
+                const id = compositeKey(item.platform, item.id);
+                if (!songs.has(id)) songs.set(id, item);
+                sheetSongs.add(id);
+            }
+            return {
+                id: sheet.id ?? '',
+                title: sheet.title ?? '',
+                // 旧版歌单按旧 → 新，新版按新 → 旧；先去重，再反转。
+                musicList: [...songs.values()].reverse(),
+            };
+        });
+
+        // 优先按独立下载列表取记录，再补上仅在歌单歌曲中保存的旧下载信息。
+        const downloads = new Map<
+            string,
+            { item: IMusic.IMusicItem; downloadData: NonNullable<IMediaMeta['downloadData']> }
+        >();
+        for (const item of musicPool.values()) {
+            if (typeof item.title !== 'string' || !item.title.trim()) continue;
+            const downloadData = getLegacyDownloadData(item);
+            const key = compositeKey(item.platform, item.id);
+            if (downloadData && !downloads.has(key)) downloads.set(key, { item, downloadData });
+        }
+        const standaloneCount = [...downloads.keys()].filter((key) => !sheetSongs.has(key)).length;
+
+        const [starredPlaylists, playList, recentlyPlayList] =
+            includePreferences && prefDB && (backupSheets.length || downloads.size)
+                ? await Promise.all([
+                      readPrefValue<IMusic.IPlaylistItem[]>(prefDB, 'starredMusicSheets'),
+                      readPrefValue<IMusic.IMusicItem[]>(prefDB, 'playList'),
+                      readPrefValue<IMusic.IMusicItem[]>(prefDB, 'recentlyPlayList'),
+                  ])
+                : [];
+
+        return {
+            backupSheets,
+            downloads: [...downloads.values()],
+            sheetSongs,
+            songCount: sheetSongs.size + standaloneCount,
+            starredPlaylists,
+            playList,
+            recentlyPlayList,
+        };
+    } finally {
+        prefDB?.close();
+        music.db.close();
+    }
 }
 
 // ─── 执行迁移 ───
 
-/**
- * 执行完整迁移流程。
- *
- * 1. 读取旧版 musicSheetDB 的歌单 + 歌曲
- * 2. 组装 IBackupData JSON → 写入临时文件 → 调用 backup.restoreFromFile → 删除临时文件
- * 3. 迁移星标歌单（通过 playlistManager.starPlaylist IPC）
- * 4. 迁移播放队列（通过 playQueueBridge.set）
- * 5. 迁移最近播放（通过 asyncKV）
- */
+/** 导入旧版歌单、下载记录及播放偏好，沿用现有存储入口。 */
 export async function executeMigration(): Promise<MigrationResult> {
-    // 延迟导入避免循环依赖
-    const { default: backup } = await import('@infra/backup/renderer');
-    const { default: mediaMeta } = await import('@infra/mediaMeta/renderer');
-    const { default: playlistManager, playQueueBridge } = await import('@infra/playlist/renderer');
-    const { default: fsUtil } = await import('@infra/fsUtil/renderer');
-
-    /**
-     * 是否已开始导入歌单。导入是唯一不能重复执行的一步（重复会出重复歌单），之前的失败
-     * （读旧库等）可以下次启动重试；其余步骤都是覆盖写入，重试无害。
-     */
+    // 一旦目标库可能已写入，就不自动重试，避免重复歌单或覆盖用户后续的播放状态。
     let writeStarted = false;
     try {
-        // ── 1. 读取歌单数据 ──
+        if (isMigrationCompleted()) return { success: true, sheetsImported: 0, songsImported: 0 };
+        const data = await readLegacyData(true);
+        if (!data) return { success: true, sheetsImported: 0, songsImported: 0 };
+        const {
+            backupSheets,
+            downloads,
+            sheetSongs,
+            starredPlaylists,
+            playList,
+            recentlyPlayList,
+        } = data;
+        let totalSongs = backupSheets.reduce((sum, sheet) => sum + sheet.musicList.length, 0);
 
-        const opened = await openLegacyDBWithStatus(LEGACY_MUSIC_SHEET_DB);
-        if ('absent' in opened) {
-            return { success: true, sheetsImported: 0, songsImported: 0 };
-        }
-        if ('error' in opened) {
-            return {
-                success: false,
-                retryable: true,
-                sheetsImported: 0,
-                songsImported: 0,
-                error: opened.error instanceof Error ? opened.error.message : String(opened.error),
-            };
-        }
-        const musicDB = opened.db;
+        // 延迟导入避免循环依赖。
+        const { default: backup } = await import('@infra/backup/renderer');
+        const { default: mediaMeta } = await import('@infra/mediaMeta/renderer');
+        const { default: downloadManager } = await import('@infra/downloadManager/renderer');
+        const { default: playlistManager, playQueueBridge } =
+            await import('@infra/playlist/renderer');
+        const { default: fsUtil } = await import('@infra/fsUtil/renderer');
 
-        const backupSheets: IBackupPlaylist[] = [];
-        const musicPool = new Map<string, IMusic.IMusicItem>();
-        let totalSongs = 0;
-
-        try {
-            const sheets: any[] = await readAllFromStore(musicDB, STORE_SHEETS);
-
-            // 收集所有歌曲引用，去重
-            const allMusicKeys = new Map<string, IDBValidKey>();
-            for (const sheet of sheets) {
-                const musicList: any[] = sheet.musicList ?? [];
-                for (const ref of musicList) {
-                    if (ref?.platform != null && ref?.id != null) {
-                        const key = compositeKey(String(ref.platform), String(ref.id));
-                        if (!allMusicKeys.has(key)) {
-                            allMusicKeys.set(key, [ref.platform, ref.id]);
-                        }
-                    }
-                }
-            }
-
-            // 批量拉取完整歌曲数据
-            const musicKeys = Array.from(allMusicKeys.values());
-            const allMusicItems = await bulkGetFromStore<any>(musicDB, STORE_MUSIC, musicKeys);
-            for (const raw of allMusicItems) {
-                const item = sanitizeMusicItem(raw);
-                if (item) {
-                    musicPool.set(compositeKey(item.platform, String(item.id)), item);
-                }
-            }
-
-            // 组装 IBackupPlaylist[]
-            for (const sheet of sheets) {
-                const musicList: IMusic.IMusicItem[] = [];
-                // 同一首在旧歌单里出现多次时只保留第一次（导入时也只会留一行），再整体反转
-                const seen = new Set<string>();
-                for (const ref of sheet.musicList ?? []) {
-                    if (ref?.platform == null || ref?.id == null) continue;
-                    const refKey = compositeKey(String(ref.platform), String(ref.id));
-                    if (seen.has(refKey)) continue;
-                    seen.add(refKey);
-                    const item = musicPool.get(refKey);
-                    if (item) {
-                        musicList.push(item);
-                    } else {
-                        console.warn(
-                            `[LegacyMigration] Song not found in pool: ${ref.platform}@${ref.id}`,
-                        );
-                    }
-                }
-
-                backupSheets.push({
-                    id: sheet.id ?? '',
-                    title: sheet.title ?? '',
-                    // 旧版按加入顺序存（旧 → 新），新版歌单是新 → 旧；导入时追加在末尾，先反转
-                    musicList: musicList.reverse(),
-                });
-                totalSongs += musicList.length;
-            }
-        } finally {
-            musicDB.close();
-        }
-
-        // ── 2. 通过临时文件导入歌单 ──
+        // ── 通过临时文件导入歌单 ──
 
         if (backupSheets.length > 0) {
             const backupData: IBackupData = {
@@ -405,89 +349,82 @@ export async function executeMigration(): Promise<MigrationResult> {
             }
         }
 
-        // ── 3. 恢复下载信息 ──
-        try {
-            const downloadedItems: Array<{
-                item: IMusic.IMusicItem;
-                downloadData: NonNullable<IMediaMeta['downloadData']>;
-            }> = [];
-            for (const item of musicPool.values()) {
-                const downloadData = getLegacyDownloadData(item);
-                if (downloadData) {
-                    downloadedItems.push({ item, downloadData });
+        // ── 恢复下载信息 ──
+        // 加入下载歌单会更新共享歌曲表，优先使用当前库里的歌曲信息。
+        const existingItems = downloads.length
+            ? await playlistManager.getRawMusicItems(
+                  downloads.map(({ item }) => ({ platform: item.platform, id: item.id })),
+              )
+            : [];
+        const existingByKey = new Map(
+            existingItems.map((item) => [compositeKey(item.platform, item.id), item]),
+        );
+        const restoredDownloads: IMusic.IMusicItem[] = [];
+        let downloadError: Error | undefined;
+        for (const { item, downloadData } of downloads) {
+            try {
+                if (!downloadManager.isDownloaded(item)) {
+                    writeStarted = true;
+                    await mediaMeta.setMeta(item.platform, item.id, { downloadData });
                 }
+                restoredDownloads.push(
+                    existingByKey.get(compositeKey(item.platform, item.id)) ?? item,
+                );
+            } catch (e) {
+                // 单条元数据失败时跳过，不阻断其他下载或播放队列。
+                console.error('[LegacyMigration] Failed to restore download data:', e);
+                downloadError ??= e instanceof Error ? e : new Error(String(e));
             }
+        }
 
-            if (downloadedItems.length > 0) {
-                for (const { item, downloadData } of downloadedItems) {
-                    await mediaMeta.setMeta(item.platform, String(item.id), {
-                        downloadData,
-                    });
-                }
-
-                playlistManager.addMusicToPlaylist(
-                    downloadedItems.map(({ item }) => item),
+        if (restoredDownloads.length > 0) {
+            downloadError = undefined;
+            try {
+                writeStarted = true;
+                const { truncated } = await playlistManager.addMusicToPlaylist(
+                    restoredDownloads,
                     DOWNLOADED_PLAYLIST_ID,
                 );
-            }
-        } catch (e) {
-            console.error('[LegacyMigration] Failed to restore download data:', e);
-        }
-
-        // ── 4. 迁移星标歌单、播放队列、最近播放 ──
-
-        const prefDB = await openLegacyDB(LEGACY_USER_PREF_DB);
-        if (prefDB) {
-            try {
-                // 星标歌单（旧版存储了完整 IPlaylistItem 对象）
-                const starredPlaylists = await readPrefValue<IMusic.IPlaylistItem[]>(
-                    prefDB,
-                    'starredMusicSheets',
-                );
-                if (starredPlaylists?.length) {
-                    for (const sheet of starredPlaylists) {
-                        if (sheet?.platform && sheet?.id != null) {
-                            try {
-                                await playlistManager.starPlaylist({
-                                    ...sheet,
-                                    id: String(sheet.id),
-                                } as IMusic.IPlaylistItem);
-                            } catch {
-                                // 单条失败不中断
-                            }
-                        }
-                    }
-                }
-
-                // 播放队列
-                const playList = await readPrefValue<IMusic.IMusicItem[]>(prefDB, 'playList');
-                if (playList?.length) {
-                    const cleanedPlayList = playList
-                        .map(sanitizeMusicItem)
-                        .filter((it): it is IMusic.IMusicItem => it !== null);
-                    if (cleanedPlayList.length > 0) {
-                        await playQueueBridge.set(cleanedPlayList);
-                    }
-                }
-
-                // 最近播放
-                const recentlyPlayList = await readPrefValue<IMusic.IMusicItem[]>(
-                    prefDB,
-                    'recentlyPlayList',
-                );
-                if (recentlyPlayList?.length) {
-                    const cleanedRecent = recentlyPlayList
-                        .map(sanitizeMusicItem)
-                        .filter((it): it is IMusic.IMusicItem => it !== null);
-                    if (cleanedRecent.length > 0) {
-                        await asyncKV.set('recentlyPlayed', cleanedRecent);
-                    }
-                }
-            } finally {
-                prefDB.close();
+                await downloadManager.refreshDownloaded();
+                const accepted = restoredDownloads.slice(0, restoredDownloads.length - truncated);
+                totalSongs += accepted.filter(
+                    (item) => !sheetSongs.has(compositeKey(item.platform, item.id)),
+                ).length;
+                if (truncated > 0) downloadError = new Error('Downloaded playlist is full');
+            } catch (e) {
+                downloadError = e instanceof Error ? e : new Error(String(e));
             }
         }
 
+        // ── 迁移星标歌单、播放队列、最近播放 ──
+        if (Array.isArray(starredPlaylists)) {
+            for (const sheet of starredPlaylists) {
+                if (!sheet?.platform || sheet.id == null) continue;
+                try {
+                    writeStarted = true;
+                    await playlistManager.starPlaylist({ ...sheet, id: String(sheet.id) });
+                } catch {
+                    // 单条失败不中断。
+                }
+            }
+        }
+
+        if (Array.isArray(playList)) {
+            const cleanedPlayList = playList.map(sanitizeMusicItem).filter(Boolean);
+            if (cleanedPlayList.length > 0) {
+                writeStarted = true;
+                await playQueueBridge.set(cleanedPlayList);
+            }
+        }
+        if (Array.isArray(recentlyPlayList)) {
+            const cleanedRecent = recentlyPlayList.map(sanitizeMusicItem).filter(Boolean);
+            if (cleanedRecent.length > 0) {
+                writeStarted = true;
+                await asyncKV.set('recentlyPlayed', cleanedRecent);
+            }
+        }
+
+        if (downloadError) throw downloadError;
         return {
             success: true,
             sheetsImported: backupSheets.length,

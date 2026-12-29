@@ -136,15 +136,7 @@ class DownloadManagerRenderer {
             }
         }
 
-        // C1: 从 mediaMeta 构建 downloadedMap（已完成下载不再存于 download_tasks）
-        const downloaded = await mod.getAllDownloaded();
-        for (const item of downloaded) {
-            const key = compositeKey(item.platform, item.musicId);
-            this.downloadedMap.set(key, {
-                path: item.path,
-                quality: item.quality,
-            });
-        }
+        await this.refreshDownloaded();
 
         // H4: 监听进度广播（保存 unsubscribe）
         this.unsubProgress = mod.onProgress(({ tasks }) => {
@@ -234,6 +226,20 @@ class DownloadManagerRenderer {
     }
 
     // ─── 已下载状态查询（O(1)） ───
+
+    /** 旧版导入直接写入歌曲元数据，刷新索引后本次启动即可优先播放本地文件。 */
+    async refreshDownloaded(): Promise<void> {
+        const downloaded = await mod.getAllDownloaded();
+        this.downloadedMap.clear();
+        for (const item of downloaded) {
+            const key = compositeKey(item.platform, item.musicId);
+            this.downloadedMap.set(key, {
+                path: item.path,
+                quality: item.quality,
+            });
+        }
+        this.events.emit('downloadChange');
+    }
 
     isDownloaded(item: {
         platform: string;

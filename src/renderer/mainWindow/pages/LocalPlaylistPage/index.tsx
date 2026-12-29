@@ -23,6 +23,7 @@ import { localPlaylistRoute } from '../../routes';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { PlaylistHeader } from '../../components/ui/PlaylistHeader';
 import { SongTable, type RowInteractionDetail } from '../../components/business/SongTable';
+import { useSongTableSort } from '../../components/business/SongTable/useSongTableSort';
 import { FavoriteButton } from '../../components/business/FavoriteButton';
 import { DownloadButton } from '../../components/business/DownloadButton';
 import { AddToQueueButton } from '../../components/business/AddToQueueButton';
@@ -51,7 +52,7 @@ import './index.scss';
  */
 export default function LocalPlaylistPage() {
     const { id } = useParams<{ id: string }>();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
 
     // ── 歌单元数据 ──
     const playlistMeta = usePlaylistMeta(id);
@@ -117,47 +118,47 @@ export default function LocalPlaylistPage() {
         setSelectedIds(new Set());
     }, [id, deferredSearchValue]);
 
-    // 搜索时禁用拖拽（过滤后的索引与原始数组不一致）
-    const isSearching = deferredSearchValue.trim().length > 0;
+    const sort = useSongTableSort(
+        id ? `playlist.sort.${id}` : undefined,
+        true,
+        filteredList,
+        i18n.language,
+    );
+    const { sortColumn, sortedData: visibleList } = sort;
+    const isReversed = sortColumn === 'index' && sort.sortDirection === 'desc';
+    // 只有完整且未排序的视图才能按原索引拖拽、直接复制歌单到播放队列。
+    const canDragSort = !deferredSearchValue.trim() && !sortColumn;
+    const fromPlaylistId = canDragSort ? id : undefined;
 
     // ── 播放全部 ──
     const handlePlayAll = useCallback(() => {
-        if (filteredList.length === 0) return;
-        trackPlayer.playMusicWithReplaceQueue(filteredList, {
-            fromPlaylistId: isSearching ? undefined : id,
-        });
-    }, [filteredList, id, isSearching]);
+        if (visibleList.length === 0) return;
+        trackPlayer.playMusicWithReplaceQueue(visibleList, { fromPlaylistId });
+    }, [visibleList, fromPlaylistId]);
 
     // ── 添加到歌单 ──
     const handleAddToPlaylist = useCallback(() => {
-        if (filteredList.length === 0) return;
+        if (visibleList.length === 0) return;
         // slim 对象可安全传入：upsert 使用 COALESCE 保护已有 raw 数据
         showModal('AddMusicToPlaylistModal', {
-            musicItems: filteredList as IMusic.IMusicItem[],
+            musicItems: visibleList as IMusic.IMusicItem[],
         });
-    }, [filteredList]);
+    }, [visibleList]);
 
     // ── 双击播放（遵循全局配置） ──
     const handleRowDoubleClick = useCallback(
         ({ item }: RowInteractionDetail) => {
             const behavior = appConfig.getConfigByKey('playMusic.clickMusicList');
             if (behavior === 'replace') {
-                if (isSearching) {
-                    trackPlayer.playMusicWithReplaceQueue(filteredList, {
-                        startItem: item,
-                    });
-                } else {
-                    const list = playlistManager.getCurrentMusicList();
-                    trackPlayer.playMusicWithReplaceQueue(list, {
-                        startItem: item,
-                        fromPlaylistId: id,
-                    });
-                }
+                trackPlayer.playMusicWithReplaceQueue(visibleList, {
+                    startItem: item,
+                    fromPlaylistId,
+                });
             } else {
                 trackPlayer.playMusic(item as IMusic.IMusicItem);
             }
         },
-        [id, isSearching, filteredList],
+        [visibleList, fromPlaylistId],
     );
 
     // ── 右键菜单 ──
@@ -179,7 +180,7 @@ export default function LocalPlaylistPage() {
     // ── 拖拽排序 ──
     const handleDragSortEnd = useCallback(
         (fromIndices: number[], toIndex: number) => {
-            if (!id || isSearching) return;
+            if (!id || !canDragSort) return;
 
             const list = [...playlistManager.getCurrentMusicList()];
             const overItem = list[toIndex];
@@ -205,7 +206,7 @@ export default function LocalPlaylistPage() {
 
             playlistManager.updateMusicOrder(id, list);
         },
-        [id, isSearching],
+        [id, canDragSort],
     );
 
     // ── 构造 PlaylistHeader 所需数据 ──
@@ -253,7 +254,7 @@ export default function LocalPlaylistPage() {
                     onPlayAll={handlePlayAll}
                     disabled={isEmpty}
                 >
-                    <AddToQueueButton musicItems={filteredList} />
+                    <AddToQueueButton musicItems={visibleList} />
                     <Button
                         variant="secondary"
                         size="md"
@@ -261,6 +262,16 @@ export default function LocalPlaylistPage() {
                         onClick={handleAddToPlaylist}
                     >
                         {t('playlist.add_to_sheet_menu')}
+                    </Button>
+                    <Button
+                        variant="secondary"
+                        size="md"
+                        onClick={() => sort.handleHeaderClick('index')}
+                        disabled={isEmpty || isLoading || loadError}
+                    >
+                        {isReversed
+                            ? t('playlist.sort_restore_original_order')
+                            : t('playlist.sort_reverse_order')}
                     </Button>
                 </SongToolbar>
             </div>
@@ -289,10 +300,10 @@ export default function LocalPlaylistPage() {
                         enableSelection
                         selectedIds={selectedIds}
                         onSelectionChange={setSelectedIds}
-                        enableDragSort={!isSearching}
+                        enableDragSort={canDragSort}
                         onDragSortEnd={handleDragSortEnd}
                         enableSort
-                        sortStorageKey={id ? `playlist.sort.${id}` : undefined}
+                        sort={sort}
                         statusColumn={(item) => (
                             <>
                                 <FavoriteButton musicItem={item} size="sm" />

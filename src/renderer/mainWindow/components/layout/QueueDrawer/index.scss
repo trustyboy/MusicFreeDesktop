@@ -70,6 +70,14 @@
     gap: var(--space-1);
 }
 
+.l-queue-drawer__selection-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    white-space: nowrap;
+}
+
+.l-queue-drawer__selection-btn,
 .l-queue-drawer__clear-btn {
     font-size: var(--text-caption-size);
     padding: var(--space-1) 10px;
@@ -159,6 +167,10 @@
 
     &.is-active {
         background: var(--color-fill-brand-muted);
+    }
+
+    &.is-selected {
+        background: var(--color-bg-surface-raised);
     }
 
     &:focus-visible {

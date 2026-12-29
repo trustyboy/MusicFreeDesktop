@@ -2,6 +2,7 @@
 export const FILE_NAME_TEMPLATES = [
     '{artist} - {title}',
     '{title} - {artist}',
+    '{title}-{artist}',
     '{title}',
     '{artist} - {album} - {title}',
 ] as const;

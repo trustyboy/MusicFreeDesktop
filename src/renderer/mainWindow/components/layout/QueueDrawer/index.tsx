@@ -9,13 +9,13 @@
 // 状态驱动: jotai atom (queueDrawerState.ts)
 // 基础组件: ui/Drawer (提供面板框架、动画、遮罩、键盘关闭)
 
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAtomValue } from 'jotai/react';
 import { Virtuoso } from 'react-virtuoso';
-import { X, Play, ListMusic } from 'lucide-react';
+import { X, Play, ListMusic, Ellipsis } from 'lucide-react';
 import { cn } from '@common/cn';
-import { isSameMedia } from '@common/mediaKey';
+import { compositeKey, isSameMedia } from '@common/mediaKey';
 import { sourceLabel } from '@common/sourceLabel';
 import type { IMusicItemSlim } from '@appTypes/infra/playlist';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
@@ -25,6 +25,8 @@ import { queueDrawerOpenAtom, closeQueueDrawer } from './queueDrawerState';
 import { fullscreenPlayerOpenAtom } from '../FullscreenPlayer/fullscreenPlayerState';
 import './index.scss';
 import { showContextMenu } from '../../ui/ContextMenu/contextMenuManager';
+import type { ContextMenuPosition } from '../../ui/ContextMenu';
+import { emptyQueueSelection, pruneQueueSelection, selectQueueItem } from './selection';
 import { PLAY_QUEUE_PLAYLIST_ID } from '@infra/playlist/common/constant';
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -41,6 +43,8 @@ interface QueueItemRowProps {
     item: IMusicItemSlim;
     index: number;
     isActive: boolean;
+    isSelected: boolean;
+    onSelect: (index: number, toggle: boolean, range: boolean) => void;
     onPlay: (index: number) => void;
     onRemove: (item: IMusicItemSlim) => void;
     onContextMenu: (item: IMusicItemSlim, e: React.MouseEvent) => void;
@@ -50,12 +54,24 @@ const QueueItemRow = React.memo(function QueueItemRow({
     item,
     index,
     isActive,
+    isSelected,
+    onSelect,
     onPlay,
     onRemove,
     onContextMenu,
 }: QueueItemRowProps) {
     const { t } = useTranslation();
-    const handleDoubleClick = useCallback(() => onPlay(index), [onPlay, index]);
+    const handleClick = useCallback(
+        (e: React.MouseEvent) => onSelect(index, e.ctrlKey || e.metaKey, e.shiftKey),
+        [onSelect, index],
+    );
+
+    const handleDoubleClick = useCallback(
+        (e: React.MouseEvent) => {
+            if (!e.ctrlKey && !e.metaKey && !e.shiftKey) onPlay(index);
+        },
+        [onPlay, index],
+    );
 
     const handleContextMenu = useCallback(
         (e: React.MouseEvent) => {
@@ -75,6 +91,7 @@ const QueueItemRow = React.memo(function QueueItemRow({
 
     const handleKeyDown = useCallback(
         (e: React.KeyboardEvent) => {
+            if (e.target !== e.currentTarget) return;
             if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 onPlay(index);
@@ -88,14 +105,20 @@ const QueueItemRow = React.memo(function QueueItemRow({
 
     return (
         <div
-            className={cn('l-queue-drawer__item', isActive && 'is-active')}
+            className={cn(
+                'l-queue-drawer__item',
+                isActive && 'is-active',
+                isSelected && 'is-selected',
+            )}
             style={{ height: ITEM_HEIGHT }}
+            onClick={handleClick}
             onDoubleClick={handleDoubleClick}
             onContextMenu={handleContextMenu}
             onKeyDown={handleKeyDown}
             tabIndex={0}
             role="option"
-            aria-selected={isActive}
+            aria-selected={isSelected}
+            aria-current={isActive || undefined}
         >
             {/* Active indicator bar */}
             {isActive && <div className="l-queue-drawer__active-bar" />}
@@ -131,6 +154,7 @@ const QueueItemRow = React.memo(function QueueItemRow({
             <button
                 className="l-queue-drawer__item-remove"
                 onClick={handleRemoveClick}
+                onDoubleClick={(e) => e.stopPropagation()}
                 title={t('playback.remove_from_queue')}
                 aria-label={t('playback.remove_item', { title: item.title })}
                 type="button"
@@ -165,7 +189,7 @@ const virtuosoComponents = { List: VirtuosoList };
  * 右侧滑出的播放队列抽屉。
  * - 使用 Virtuoso 虚拟滚动渲染队列列表
  * - 高亮当前播放项并自动滚动到视口
- * - 支持单曲移除和清空队列操作
+ * - 支持多选、批量操作、单曲移除和清空队列
  */
 export default function QueueDrawer() {
     const { t } = useTranslation();
@@ -174,6 +198,24 @@ export default function QueueDrawer() {
     const overFullscreen = useAtomValue(fullscreenPlayerOpenAtom);
     const queue = useMusicQueue();
     const currentMusic = useCurrentMusic();
+    const [selection, setSelection] = useState(emptyQueueSelection);
+    const queueKeys = useMemo(
+        () => queue.map((item) => compositeKey(item.platform, item.id)),
+        [queue],
+    );
+    const selectedItems = useMemo(
+        () =>
+            selection.keys.size
+                ? queue.filter((_, index) => selection.keys.has(queueKeys[index]))
+                : [],
+        [queue, queueKeys, selection.keys],
+    );
+
+    useEffect(() => {
+        setSelection((previous) =>
+            open ? pruneQueueSelection(previous, queueKeys) : emptyQueueSelection,
+        );
+    }, [open, queueKeys]);
 
     // 计算当前播放的索引
     const activeIndex = useMemo(() => {
@@ -189,6 +231,13 @@ export default function QueueDrawer() {
     );
 
     // ── Handlers ──
+    const handleSelect = useCallback(
+        (index: number, toggle: boolean, range: boolean) => {
+            setSelection((previous) => selectQueueItem(previous, queueKeys, index, toggle, range));
+        },
+        [queueKeys],
+    );
+
     const handlePlay = useCallback((index: number) => {
         trackPlayer.playIndex(index);
     }, []);
@@ -197,19 +246,37 @@ export default function QueueDrawer() {
         trackPlayer.removeMusic(item);
     }, []);
 
-    const handleContextMenu = useCallback((item: IMusicItemSlim, e: React.MouseEvent) => {
-        showContextMenu(
-            'MusicItemMenu',
-            {
+    const showQueueMenu = useCallback(
+        (musicItems: IMusicItemSlim | IMusicItemSlim[], position: ContextMenuPosition) => {
+            showContextMenu('MusicItemMenu', position, {
+                musicItems,
+                sheetId: PLAY_QUEUE_PLAYLIST_ID,
+            });
+        },
+        [],
+    );
+
+    const handleContextMenu = useCallback(
+        (item: IMusicItemSlim, e: React.MouseEvent) => {
+            const key = compositeKey(item.platform, item.id);
+            const isSelected = selection.keys.has(key);
+            // 右键点到选区外时只操作该行，避免误删先前选中的歌曲。
+            if (!isSelected) setSelection({ keys: new Set([key]), anchor: key });
+            showQueueMenu(isSelected && selectedItems.length > 1 ? selectedItems : item, {
                 x: e.clientX,
                 y: e.clientY,
-            },
-            {
-                musicItems: item,
-                sheetId: PLAY_QUEUE_PLAYLIST_ID,
-            },
-        );
-    }, []);
+            });
+        },
+        [selection.keys, selectedItems, showQueueMenu],
+    );
+
+    const handleSelectionMenu = useCallback(
+        (e: React.MouseEvent<HTMLButtonElement>) => {
+            const { left, bottom } = e.currentTarget.getBoundingClientRect();
+            showQueueMenu(selectedItems, { x: left, y: bottom });
+        },
+        [selectedItems, showQueueMenu],
+    );
 
     const handleClear = useCallback(() => {
         trackPlayer.reset();
@@ -222,12 +289,22 @@ export default function QueueDrawer() {
                 item={item}
                 index={index}
                 isActive={index === activeIndex}
+                isSelected={selection.keys.has(queueKeys[index])}
+                onSelect={handleSelect}
                 onPlay={handlePlay}
                 onRemove={handleRemove}
                 onContextMenu={handleContextMenu}
             />
         ),
-        [activeIndex, handlePlay, handleRemove, handleContextMenu],
+        [
+            activeIndex,
+            queueKeys,
+            selection.keys,
+            handleSelect,
+            handlePlay,
+            handleRemove,
+            handleContextMenu,
+        ],
     );
 
     // ── Header（覆盖 Drawer 默认 header） ──
@@ -236,10 +313,22 @@ export default function QueueDrawer() {
             <div className="l-queue-drawer__header">
                 <div className="l-queue-drawer__header-left">
                     <h3 className="l-queue-drawer__title">{t('playback.queue_title')}</h3>
-                    {queue.length > 0 && (
-                        <span className="l-queue-drawer__count">
-                            {t('playback.queue_count', { count: queue.length })}
-                        </span>
+                    {selectedItems.length > 1 ? (
+                        <button
+                            className="l-queue-drawer__selection-btn"
+                            type="button"
+                            aria-haspopup="menu"
+                            onClick={handleSelectionMenu}
+                        >
+                            {t('playlist.selected_count', { count: selectedItems.length })}
+                            <Ellipsis size={14} aria-hidden="true" />
+                        </button>
+                    ) : (
+                        queue.length > 0 && (
+                            <span className="l-queue-drawer__count">
+                                {t('playback.queue_count', { count: queue.length })}
+                            </span>
+                        )
                     )}
                 </div>
                 <div className="l-queue-drawer__header-right">
@@ -263,7 +352,7 @@ export default function QueueDrawer() {
                 </div>
             </div>
         ),
-        [queue.length, handleClear],
+        [t, queue.length, selectedItems.length, handleClear, handleSelectionMenu],
     );
 
     return (
@@ -303,6 +392,7 @@ export default function QueueDrawer() {
                     components={virtuosoComponents}
                     className="l-queue-drawer__list"
                     role="listbox"
+                    aria-multiselectable="true"
                     aria-label={t('playback.queue_list_label')}
                 />
             )}

@@ -13,4 +13,27 @@
     &__toolbar {
         margin-top: var(--space-2);
     }
+
+    // 窗口较窄或翻译较长时，优先缩短搜索框，再将操作换行。
+    .song-toolbar {
+        gap: var(--space-2);
+        flex-wrap: wrap;
+    }
+
+    .song-toolbar__left {
+        flex-wrap: wrap;
+        row-gap: var(--space-2);
+        max-width: 100%;
+        overflow-x: auto;
+    }
+
+    .song-toolbar__right {
+        flex: 1 1 10rem;
+        min-width: 0;
+        text-align: right;
+    }
+
+    .song-toolbar__search {
+        max-width: 100%;
+    }
 }

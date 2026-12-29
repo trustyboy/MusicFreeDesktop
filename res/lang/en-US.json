@@ -105,6 +105,8 @@
         "empty_title": "Playlist is empty",
         "empty_desc": "Try adding some songs you like",
         "local_load_error": "Failed to load playlist",
+        "sort_reverse_order": "Reverse order",
+        "sort_restore_original_order": "Original order",
         "reorder_error": "Couldn't save the playlist order",
         "add_to_favorites": "Add to favorites",
         "remove_from_favorites": "Remove from favorites"
@@ -612,7 +614,7 @@
     "migration": {
         "title": "Import Legacy Data",
         "detected": "Detected data from a previous version of MusicFree: {{sheets}} playlists, {{songs}} songs. Import to the current version?",
-        "hint": "Imported data will be appended to existing playlists without overwriting.",
+        "hint": "Playlists will be appended and download records restored. Music files will stay in their original locations.",
         "import": "Import",
         "skip": "Skip",
         "migrating": "Importing legacy data, please wait...",

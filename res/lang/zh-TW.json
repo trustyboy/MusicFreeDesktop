@@ -105,6 +105,8 @@
         "empty_title": "歌單是空的",
         "empty_desc": "試試添加一些喜歡的歌曲吧",
         "local_load_error": "歌單載入失敗",
+        "sort_reverse_order": "按歌單倒序",
+        "sort_restore_original_order": "恢復原順序",
         "reorder_error": "歌單順序儲存失敗",
         "add_to_favorites": "加入我喜歡",
         "remove_from_favorites": "從我喜歡中移除"
@@ -611,7 +613,7 @@
     "migration": {
         "title": "匯入舊版資料",
         "detected": "偵測到舊版 MusicFree 的資料：{{sheets}} 個歌單，{{songs}} 首歌曲。是否匯入到目前版本？",
-        "hint": "匯入資料將追加到現有歌單，不會覆蓋已有資料。",
+        "hint": "歌單將以追加方式匯入，並還原舊版下載記錄。原有音樂檔案會留在原位置。",
         "import": "匯入",
         "skip": "跳過",
         "migrating": "正在匯入舊版資料，請稍候...",

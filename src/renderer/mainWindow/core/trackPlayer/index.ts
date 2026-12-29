@@ -26,6 +26,7 @@ import { getLyricState, setupLyricClock } from './lyricClock';
 import type { IPlayOptions, IResolveSourceOptions } from './types';
 import { isHigherQuality, resolveSourcePreferLocal } from './resolveSourcePreferLocal';
 import { sourceCache } from './sourceCache';
+import { WebDAVSource } from './webdavSource';
 import { fetchPlaybackSource, localFallback, similarRetry } from './playbackSource';
 import {
     store,
@@ -117,6 +118,8 @@ class TrackPlayer {
 
     /** 每次开始加载歌曲或清空播放时自增；异步结果（含失败）只在序号未变时生效 */
     private loadSeq = 0;
+    /** 仅当前挂载的音源可以触发回退，迟到的结果不能覆盖切歌或切换音质。 */
+    private activeSource?: IPlugin.IMediaSourceResult;
     /** 进行中的 playIndex 加载序号，0 表示没有 */
     private loadingSeq = 0;
     /** 每次切换音质自增；只有最后一次选择生效 */
@@ -187,8 +190,7 @@ class TrackPlayer {
                 });
 
                 if (result?.url && this.isCurrentMusic(savedMusic)) {
-                    localFallback.mark(this.loadSeq, result.url, musicItem);
-                    this.audioController.setTrackSource(result, musicItem);
+                    this.setTrackSource(result, musicItem);
                     this.audioController.seekTo(savedProgress);
                     store.set(qualityAtom, result.quality!);
                 }
@@ -285,6 +287,7 @@ class TrackPlayer {
         this.setCurrentMusic(targetSlim);
 
         store.set(playerStateAtom, PlayerState.Buffering);
+        this.activeSource = undefined;
         this.audioController.prepareTrack();
         this.resetProgress();
 
@@ -311,9 +314,8 @@ class TrackPlayer {
             if (!result?.url) throw new Error('No media source');
 
             // 播放
-            localFallback.mark(seq, result.url, musicItem);
             store.set(qualityAtom, result.quality ?? quality);
-            this.audioController.setTrackSource(result, musicItem);
+            this.setTrackSource(result, musicItem);
             this.audioController.play();
 
             // 记录到最近播放（异步，不阻塞播放）
@@ -404,23 +406,22 @@ class TrackPlayer {
 
     /** 从队列中移除歌曲。若移除了当前正在播放的曲目，自动切到下一首或清空 */
     async removeMusic(targets: IMedia.IMediaBase | IMedia.IMediaBase[]): Promise<void> {
-        const currentMusic = this.playQueue.getCurrentMusic();
         const currentIdx = this.playQueue.getCurrentIndex();
         const bases = Array.isArray(targets) ? targets : [targets];
-        const wasCurrentRemoved =
-            currentMusic != null && bases.some((t) => isSameMedia(t, currentMusic));
-
+        const removed = new Set(bases.map((item) => this.playQueue.findIndex(item)));
         this.playQueue.remove(targets);
 
-        if (wasCurrentRemoved) {
-            if (!this.playQueue.isEmpty) {
-                // 有下一首：播放原位置（被删歌曲的后继者现在占据此位置）
-                const nextIdx = Math.min(currentIdx, this.playQueue.queue.length - 1);
-                await this.playIndex(nextIdx);
-            } else {
-                this.clearPlayback();
-            }
+        if (currentIdx < 0 || !removed.has(currentIdx)) return;
+        if (this.playQueue.isEmpty) {
+            this.clearPlayback();
+            return;
         }
+        // 同批移除当前歌曲前面的条目时，后继歌曲的位置也要相应前移。
+        let nextIdx = currentIdx;
+        for (const index of removed) {
+            if (index >= 0 && index < currentIdx) nextIdx--;
+        }
+        await this.playIndex(Math.min(nextIdx, this.playQueue.queue.length - 1));
     }
 
     pause(): void {
@@ -502,8 +503,7 @@ class TrackPlayer {
                 // 换源前读取：等待期间用户可能暂停、拖动进度，降级下载中的指令也在此读出
                 const position = this.audioController.position;
                 const shouldPlay = this.audioController.isPlayRequested;
-                localFallback.mark(seq, result.url, musicItem);
-                this.audioController.setTrackSource(result, musicItem);
+                this.setTrackSource(result, musicItem);
                 this.audioController.seekTo(position);
                 if (shouldPlay) this.audioController.play();
                 else store.set(playerStateAtom, this.audioController.playerState);
@@ -626,9 +626,12 @@ class TrackPlayer {
             const at = this.audioController.position;
             const fallback = () => this.resumeFromTruncation(at, { skipLocal: true }); // 本地下载文件坏了：从出错处在线重播
             if (localFallback.handle(music, this.loadSeq, fallback)) return;
-            const retry = () => this.resumeFromTruncation(0, { similarOnly: true }); // 换相似歌重播
-            if (!similarRetry.handle(music, this.loadSeq, retry))
-                this.handlePlayError(music, _detail);
+            if (this.activeSource instanceof WebDAVSource) {
+                // HEAD 成功仍可能无法解码。复用同一首歌已发起的插件请求。
+                void this.resumeFromTruncation(at, { skipLocal: true });
+                return;
+            }
+            this.retrySimilarOrFail(music, _detail);
         });
 
         this.audioController.on('volumeChange', (volume) => {
@@ -672,6 +675,12 @@ class TrackPlayer {
     }
 
     // ─── 错误处理 ───
+
+    /** 原歌曲的音源不可用时，共用同一次换源机会，避免相似歌也失败时循环重试。 */
+    private retrySimilarOrFail(music: IMusicItemSlim | null, error?: unknown): void {
+        const retry = () => this.resumeFromTruncation(0, { similarOnly: true, skipLocal: true });
+        if (!similarRetry.handle(music, this.loadSeq, retry)) this.handlePlayError(music, error);
+    }
 
     private async handlePlayError(musicItem: IMusicItemSlim | null, _error?: any): Promise<void> {
         if (musicItem) sourceCache.invalidate(musicItem); // 缓存的链接可能已失效，下次重新解析
@@ -733,26 +742,39 @@ class TrackPlayer {
 
         store.set(playerStateAtom, PlayerState.Buffering);
         const seq = this.loadSeq;
+        const active = this.activeSource;
         const afterError = opts?.similarOnly || opts?.skipLocal;
         try {
             const fullItem = await playlistManager.getRawMusicItem(target.platform, target.id);
             const musicItem = fullItem ?? (target as IMusic.IMusicItem);
-            sourceCache.invalidate(musicItem); // 续播要拿新链接，不用缓存
-            const result = await this.resolveSource(musicItem, store.get(qualityAtom), opts);
-
-            if (seq !== this.loadSeq) return; // 续播期间被切歌，放弃
+            if (seq !== this.loadSeq || active !== this.activeSource) return;
+            let result: IPlugin.IMediaSourceResult | null;
+            if (active instanceof WebDAVSource && !opts?.similarOnly) {
+                result = await active.original;
+                if (seq !== this.loadSeq || active !== this.activeSource) return;
+                if (!result?.url || result.url === active.url) {
+                    // 启动恢复或等待期间已暂停时，保持暂停，避免失败策略自动切歌开播。
+                    if (afterError && !this.audioController.isPlayRequested) {
+                        store.set(playerStateAtom, this.audioController.playerState);
+                    } else this.retrySimilarOrFail(target);
+                    return;
+                }
+            } else {
+                sourceCache.invalidate(musicItem); // 续播要拿新链接，不用缓存
+                result = await this.resolveSource(musicItem, store.get(qualityAtom), opts);
+                if (seq !== this.loadSeq || active !== this.activeSource) return;
+            }
             if (!result?.url) throw new Error('No media source');
 
             // 出错后的换源按此刻的播放意图（出错前没在播、换源期间暂停了都不开播）；截断续播照旧开播
             const shouldPlay = !afterError || this.audioController.isPlayRequested;
-            localFallback.mark(seq, result.url, musicItem);
-            this.audioController.setTrackSource(result, musicItem);
+            this.setTrackSource(result, musicItem);
             this.audioController.seekTo(seekTime);
             if (shouldPlay) this.audioController.play();
             else store.set(playerStateAtom, this.audioController.playerState);
             if (result.quality) store.set(qualityAtom, result.quality);
         } catch (e) {
-            if (seq !== this.loadSeq) return;
+            if (seq !== this.loadSeq || active !== this.activeSource) return;
             // 换源也失败、此刻又没要求播放（暂停了或本来没在播）：停在这首，不按「播放失败时」跳歌开播
             if (afterError && !this.audioController.isPlayRequested) {
                 store.set(playerStateAtom, this.audioController.playerState);
@@ -782,6 +804,7 @@ class TrackPlayer {
     private clearPlayback(): void {
         this.loadSeq++;
         this.loadingSeq = 0;
+        this.activeSource = undefined;
         this.audioController.reset();
         this.lyricManager.reset();
         store.set(currentMusicAtom, null);
@@ -821,6 +844,13 @@ class TrackPlayer {
             url: fsUtil.addFileScheme(downloaded.path),
             quality: downloaded.quality,
         };
+    }
+
+    /** 只在真正挂上音源时更新回退状态，未采用的异步解析结果不参与重试。 */
+    private setTrackSource(source: IPlugin.IMediaSourceResult, item: IMusic.IMusicItem): void {
+        localFallback.mark(this.loadSeq, source.url!, item);
+        this.activeSource = source;
+        this.audioController.setTrackSource(source, item);
     }
 
     /** 新歌曲请求的音质：用户设置的默认播放音质（播放条切换音质时也会写入该设置） */

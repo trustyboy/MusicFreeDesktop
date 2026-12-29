@@ -19,6 +19,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - 支持右键复制一首或多首歌曲的名称
 - 支持用快捷键显示或隐藏主窗口
 - 本地没有下载时，优先播放 WebDAV 曲库中的同名文件
+- 播放队列支持多选后复制歌名、添加到歌单或移除
+- 歌单工具栏支持倒序显示，播放全部时按显示顺序播放
+- 下载文件名可选旧版的「标题-歌手」格式
 
 ### 变更
 
@@ -28,6 +31,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - 更新插件时，即使版本号没变，只要内容有变化也会更新
 - 设置项分组了，找起来更方便
 - 下载的 m4s 音频统一使用 mp4 扩展名
+- WebDAV 支持匹配不同后缀，播放失败时回退到原音源
 
 ### 修复
 
@@ -35,6 +39,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - 修复英文界面下，本地歌曲的来源标签仍显示「本地」的问题
 - 修复 macOS 桌面歌词的文字外圈有一层灰边和阴影的问题
 - 修复下载路径太长时，设置页的按钮被挤出卡片的问题
+- 修复从旧版迁移时遗漏歌单外下载记录的问题
 
 ### 安全
 
@@ -64,6 +69,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - Right-click to copy one or more song titles
 - Show or hide the main window with a keyboard shortcut
 - Playback prefers a matching WebDAV file when there is no local download
+- Select multiple tracks in the queue to copy titles, add to a playlist, or remove from the queue
+- Reverse a playlist from the toolbar. Play All follows the displayed order
+- Download filenames can use the legacy Title-Artist format
 
 ### Changed
 
@@ -73,6 +81,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - Updating a plugin now picks up changed content even if its version number is the same
 - Settings are now grouped so you can find what you need more easily
 - Downloaded m4s audio files now use the mp4 extension
+- WebDAV checks alternate extensions and falls back to the original source on playback failure
 
 ### Fixed
 
@@ -80,6 +89,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - The source label for local songs still appeared in Chinese when the app was set to English
 - Gray outline and shadow around desktop lyrics on macOS
 - Buttons in Settings pushed off the card by a long download path
+- Importing older data skipped downloads outside playlists
 
 ### Security
 

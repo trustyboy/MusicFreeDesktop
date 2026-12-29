@@ -49,8 +49,8 @@ export function fetchPlaybackSource(
         },
         {
             ...deps,
-            async getOwnSource(request) {
-                const source = await deps.getOwnSource(request);
+            getOwnSource(request) {
+                const source = deps.getOwnSource(request);
                 // WebDAV 文件名不含音质，用户主动切换音质时只取指定音源。
                 if (opts?.requireQualityMatch) return source;
                 return preferWebDAVSource(

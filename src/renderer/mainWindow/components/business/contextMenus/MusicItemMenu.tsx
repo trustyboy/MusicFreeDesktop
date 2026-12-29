@@ -15,7 +15,6 @@ import i18n from '@infra/i18n/renderer';
 import { LOCAL_PLUGIN_NAME } from '@common/constant';
 import { PLAY_QUEUE_PLAYLIST_ID, DOWNLOADED_PLAYLIST_ID } from '@infra/playlist/common/constant';
 import {
-    Type,
     Copy,
     Fingerprint,
     UserRound,
@@ -61,6 +60,7 @@ export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
     const { musicItems, sheetId: playlistId } = ctx;
     const items = Array.isArray(musicItems) ? musicItems : [musicItems];
     const isSingle = items.length === 1;
+    const isQueueBatch = playlistId === PLAY_QUEUE_PLAYLIST_ID && items.length > 1;
 
     const entries: ContextMenuEntry[] = [];
 
@@ -70,8 +70,8 @@ export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
 
         entries.push({
             id: 'info-title',
-            icon: <Type />,
-            label: `${i18n.t('media.title')}: ${singleItem.title ?? ''}`,
+            icon: <Copy />,
+            label: `${i18n.t('media.copy_song_name')}: ${singleItem.title ?? ''}`,
             onClick: () => {
                 copyToClipboard(singleItem.title ?? '');
             },
@@ -107,29 +107,30 @@ export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
         }
 
         entries.push({ type: 'separator' });
+    } else {
+        entries.push({
+            id: 'copy-song-name',
+            icon: <Copy />,
+            label: i18n.t('media.copy_song_name'),
+            onClick: () => {
+                copyToClipboard(items.map((item) => item.title ?? '').join('\n'));
+            },
+        });
     }
 
-    // ── 复制歌曲名称 ──
-    entries.push({
-        id: 'copy-song-name',
-        icon: <Copy />,
-        label: i18n.t('media.copy_song_name'),
-        onClick: () => {
-            copyToClipboard(items.map((item) => item.title ?? '').join('\n'));
-        },
-    });
-
     // ── 下一首播放 ──
-    entries.push({
-        id: 'play-next',
-        icon: <PlayNext />,
-        label: i18n.t('playback.next_play'),
-        onClick: () => {
-            if (trackPlayer.addNext(items)) {
-                showToast(i18n.t('playback.added_to_next'), { type: 'success' });
-            }
-        },
-    });
+    if (!isQueueBatch) {
+        entries.push({
+            id: 'play-next',
+            icon: <PlayNext />,
+            label: i18n.t('playback.next_play'),
+            onClick: () => {
+                if (trackPlayer.addNext(items)) {
+                    showToast(i18n.t('playback.added_to_next'), { type: 'success' });
+                }
+            },
+        });
+    }
 
     // ── 添加到歌单 ──
     entries.push({
@@ -171,6 +172,9 @@ export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
             },
         });
     }
+
+    // 队列多选只管理队列和歌单，不批量触碰歌曲文件或下载记录。
+    if (isQueueBatch) return entries;
 
     // ── 从最近播放移除 ──
     if (playlistId === RECENTLY_PLAYED_ID) {

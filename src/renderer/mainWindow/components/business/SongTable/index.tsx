@@ -143,6 +143,8 @@ export interface SongTableProps {
     enableSort?: boolean;
     /** 传入时持久化排序状态，重新进入页面后保持；key 变化（如切换歌单）时读取对应的状态 */
     sortStorageKey?: SongTableSortStorageKey;
+    /** 由页面提供排序状态和显示列表，供表头与页面操作共用 */
+    sort?: ReturnType<typeof useSongTableSort>;
 
     /** 外部滚动容器元素（不传则自动查找 .l-app-shell__content 或回退到 window） */
     scrollParent?: HTMLElement;
@@ -328,6 +330,7 @@ export function SongTable({
     hideColumns = appConfig.getConfigByKey('normal.musicListHideColumns'),
     enableSort = false,
     sortStorageKey,
+    sort,
     showQuality = false,
     scrollParent: externalScrollParent,
     className,
@@ -484,69 +487,16 @@ export function SongTable({
         return cols;
     }, [hideSet, t, enableSort, showQuality]);
 
-    // ── 列排序状态（切换、持久化见 useSongTableSort） ──
-    const { sortColumn, sortDirection, handleHeaderClick, indexLabel } = useSongTableSort(
-        sortStorageKey,
-        enableSort,
-        data.length,
+    const internalSort = useSongTableSort(
+        sort ? undefined : sortStorageKey,
+        enableSort && !sort,
+        data,
+        i18n.language,
     );
+    const { sortColumn, sortDirection, handleHeaderClick, indexLabel, sortedData } =
+        sort ?? internalSort;
     const sortColumnRef = useRef(sortColumn);
     sortColumnRef.current = sortColumn;
-
-    // ── 排序比较器（缓存 Intl.Collator） ──
-    const collator = useMemo(
-        () => new Intl.Collator(i18n.language, { sensitivity: 'base' }),
-        [i18n.language],
-    );
-
-    // ── 排序后数据 ──
-    const sortedData = useMemo(() => {
-        if (!enableSort || !sortColumn) return data;
-        // # 列：升序即歌单原有顺序，降序整体倒过来
-        if (sortColumn === 'index') {
-            return sortDirection === 'asc' ? data : [...data].reverse();
-        }
-
-        const dir = sortDirection === 'asc' ? 1 : -1;
-
-        return [...data].sort((a, b) => {
-            let result: number;
-            switch (sortColumn) {
-                case 'title':
-                    result = collator.compare(a.title ?? '', b.title ?? '');
-                    break;
-                case 'artist': {
-                    const aVal = a.artist ?? '';
-                    const bVal = b.artist ?? '';
-                    // 空值置底（不受排序方向影响）
-                    if (!aVal && bVal) return 1;
-                    if (aVal && !bVal) return -1;
-                    result = collator.compare(aVal, bVal);
-                    break;
-                }
-                case 'album': {
-                    const aVal = a.album ?? '';
-                    const bVal = b.album ?? '';
-                    if (!aVal && bVal) return 1;
-                    if (aVal && !bVal) return -1;
-                    result = collator.compare(aVal, bVal);
-                    break;
-                }
-                case 'duration': {
-                    const aDur = a.duration ?? 0;
-                    const bDur = b.duration ?? 0;
-                    // 0/null 置底
-                    if (!aDur && bDur) return 1;
-                    if (aDur && !bDur) return -1;
-                    result = aDur - bDur;
-                    break;
-                }
-                default:
-                    result = 0;
-            }
-            return result * dir;
-        });
-    }, [data, enableSort, sortColumn, sortDirection, collator]);
 
     dataRef.current = sortedData;
     indexLabelRef.current = indexLabel;
