@@ -48,6 +48,14 @@ interface IDownloaderWorker {
 
 let downloaderWorker: IDownloaderWorker;
 
+/**
+ * 从媒体地址中解析本地保存后缀，并将 m4s 统一保存为 mp4。
+ */
+function getDownloadFileExt(url: string) {
+    const ext = url.split('?')[0].match(/\.([^./?#]+)$/)?.[1] ?? "mp3";
+    return ext.toLowerCase() === "m4s" ? "mp4" : ext;
+}
+
 async function setupDownloader() {
     setupDownloaderWorker();
     setupDownloadedMusicList();
@@ -157,7 +165,7 @@ async function downloadMusicImpl(
 
     try {
         if (mediaSource?.url) {
-            const ext = mediaSource.url.split('?')[0].match(/\.([^./?#]+)$/)?.[1] ?? "mp3";
+            const ext = getDownloadFileExt(mediaSource.url);
             const downloadBasePath =
         AppConfig.getConfig("download.path") ??
         getGlobalContext().appPath.downloads;

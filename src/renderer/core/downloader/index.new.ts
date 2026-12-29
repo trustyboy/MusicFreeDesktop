@@ -29,6 +29,14 @@ interface IDownloaderWorker {
         filePath: string, options?: ProxyMarkedFunction<IDownloadFileOptions>) => void
 }
 
+/**
+ * 从媒体地址中解析本地保存后缀，并将 m4s 统一保存为 mp4。
+ */
+function getDownloadFileExt(url: string) {
+    const ext = url.split('?')[0].match(/\.([^./?#]+)$/)?.[1] ?? "mp3";
+    return ext.toLowerCase() === "m4s" ? "mp4" : ext;
+}
+
 
 export enum DownloaderEvent {
     DOWNLOAD_STATE_CHANGED = "downloader:download-state-changed",
@@ -200,7 +208,7 @@ class Downloader extends EventEmitter<IDownloaderEvent> {
         }
 
         if (mediaSource?.url) {
-            const ext = mediaSource.url.split('?')[0].match(/\.([^./?#]+)$/)?.[1] ?? "mp3";
+            const ext = getDownloadFileExt(mediaSource.url);
 
             const downloadPath = window.path.resolve(
                 downloadBasePath,
